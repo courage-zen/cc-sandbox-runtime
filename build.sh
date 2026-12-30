@@ -36,6 +36,9 @@ MULTICA_STDIO_MCP_PROXY_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(
 CLAUDE_CODE_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('${SCRIPT_DIR}/versions.yaml'))['claude_code']['version'])" 2>&1) || {
     echo "Error: failed to read claude_code version" >&2; exit 1
 }
+SRT_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('${SCRIPT_DIR}/versions.yaml'))['sandbox_runtime']['version'])" 2>&1) || {
+    echo "Error: failed to read sandbox_runtime version" >&2; exit 1
+}
 
 TAG="cc-sandbox-runtime:${PROJECT_VERSION}-${ARCH}"
 
@@ -54,6 +57,7 @@ chmod +x "${SCRIPT_DIR}/binaries/${ARCH}/multica-stdio-mcp-proxy"
 BUILD_ARGS=(
     "--build-arg" "MULTICA_VERSION=${MULTICA_VERSION}"
     "--build-arg" "CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION}"
+    "--build-arg" "SRT_VERSION=${SRT_VERSION}"
     "--build-arg" "TARGETARCH=${ARCH}"
 )
 
@@ -62,6 +66,7 @@ echo "  CC_PROXY_VERSION=${CC_PROXY_VERSION}"
 echo "  MULTICA_VERSION=${MULTICA_VERSION}"
 echo "  MULTICA_STDIO_MCP_PROXY_VERSION=${MULTICA_STDIO_MCP_PROXY_VERSION}"
 echo "  CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION}"
+echo "  SRT_VERSION=${SRT_VERSION}"
 
 docker build --progress=plain -f "${SCRIPT_DIR}/Dockerfile" "${BUILD_ARGS[@]}" -t "${TAG}" "${SCRIPT_DIR}" || {
     echo "Error: docker build failed for ${TAG}" >&2; exit 1

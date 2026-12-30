@@ -19,10 +19,12 @@ RUN mkdir -p /out && \
 # build.sh / CI download them with authenticated gh into binaries/ before
 # docker build, so the Dockerfile only COPYs them (no token in any layer).
 
-# Stage 2: Install Claude Code via npm
+# Stage 2: Install Claude Code via npm (+ srt, opt-in sandbox CLI)
 FROM node:22-bookworm-slim AS claude-install
 ARG CLAUDE_CODE_VERSION
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+ARG SRT_VERSION
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && \
+    npm install -g "@anthropic-ai/sandbox-runtime@${SRT_VERSION}"
 
 # Stage 3: final image
 FROM node:22-bookworm-slim
@@ -40,8 +42,11 @@ COPY binaries/${TARGETARCH}/multica-stdio-mcp-proxy /usr/local/bin/multica-stdio
 COPY --from=multica-downloader /out/multica /usr/local/bin/multica
 COPY --from=claude-install /usr/local/lib/node_modules/@anthropic-ai/claude-code \
                           /usr/local/lib/node_modules/@anthropic-ai/claude-code
+COPY --from=claude-install /usr/local/lib/node_modules/@anthropic-ai/sandbox-runtime \
+                          /usr/local/lib/node_modules/@anthropic-ai/sandbox-runtime
 RUN ln -sf /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe /usr/local/bin/claude && \
-    ln -sf /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe /usr/local/bin/claude-code
+    ln -sf /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe /usr/local/bin/claude-code && \
+    ln -sf /usr/local/lib/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js /usr/local/bin/srt
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && \
     mkdir -p /home/agent/wiki /home/agent/.claude/skills && \

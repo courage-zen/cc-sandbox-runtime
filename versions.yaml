@@ -1,5 +1,5 @@
 project:
-  version: "1.0.6"
+  version: "1.1.0"
 cc_proxy:
   version: "0.5.0"
   repo: "courage-zen/cc-proxy"
@@ -12,3 +12,5 @@ multica_stdio_mcp_proxy:
   # repo 为 private：CI 通过 CC_PROXY_TOKEN secret 下载（与 cc-proxy 共用）
 claude_code:
   version: "2.1.302"
+sandbox_runtime:
+  version: "0.0.84"

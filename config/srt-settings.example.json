@@ -1,0 +1,16 @@
+{
+  "network": {
+    "allowedDomains": [],
+    "deniedDomains": [],
+    "allowLocalBinding": false
+  },
+  "filesystem": {
+    "denyRead": ["~/sensitive-folder"],
+    "allowRead": [],
+    "allowWrite": [".", "/tmp"],
+    "denyWrite": [".env"]
+  },
+  "enableWeakerNestedSandbox": false,
+  "allowNestedUserNamespaces": false,
+  "enableWeakerNetworkIsolation": false
+}

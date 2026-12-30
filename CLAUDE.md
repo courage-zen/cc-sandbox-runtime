@@ -16,7 +16,8 @@ Docker 容器化的 Claude Code + multica agent 沙箱运行时镜像（自 agen
 node:22-bookworm-slim → cc-sandbox-runtime
 ```
 
-镜像内：multica、multica-stdio-mcp-proxy、cc-proxy、claude-code，以及
+镜像内：multica、multica-stdio-mcp-proxy、cc-proxy、claude-code、srt
+（`@anthropic-ai/sandbox-runtime`，独立 CLI，仅被显式调用时生效），以及
 bwrap/socat/ripgrep（Claude Code 原生沙箱运行时依赖）。非 root `agent` 用户（uid 1001）。
 
 ## 版本管理
@@ -25,19 +26,21 @@ bwrap/socat/ripgrep（Claude Code 原生沙箱运行时依赖）。非 root `age
 
 ```yaml
 project:
-  version: "1.0.0"
+  version: "1.1.0"
 cc_proxy:
-  version: "0.4.1"
+  version: "0.5.0"
   repo: "courage-zen/cc-proxy"
 multica:
-  version: "0.4.43"
+  version: "0.16.1"
   repo: "multica-ai/multica"
 multica_stdio_mcp_proxy:
-  version: "0.1.0"
+  version: "0.2.4"
   repo: "courage-zen/multica-stdio-mcp-proxy"
   # repo 为 private：CI 通过 CC_PROXY_TOKEN secret 下载（与 cc-proxy 共用）
 claude_code:
-  version: "2.1.296"
+  version: "2.1.302"
+sandbox_runtime:
+  version: "0.0.84"
 ```
 
 `project.version` 是镜像版本号，升级时 bump 这一个字段。Dockerfile 的 ARG

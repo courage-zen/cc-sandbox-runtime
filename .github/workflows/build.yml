@@ -52,11 +52,13 @@ jobs:
           MULTICA_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('versions.yaml'))['multica']['version'])")
           MULTICA_STDIO_MCP_PROXY_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('versions.yaml'))['multica_stdio_mcp_proxy']['version'])")
           CLAUDE_CODE_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('versions.yaml'))['claude_code']['version'])")
+          SRT_VERSION=$(python3 -c "import yaml; print(yaml.safe_load(open('versions.yaml'))['sandbox_runtime']['version'])")
           echo "PROJECT_VERSION=$PROJECT_VERSION" >> $GITHUB_OUTPUT
           echo "CC_PROXY_VERSION=$CC_PROXY_VERSION" >> $GITHUB_OUTPUT
           echo "MULTICA_VERSION=$MULTICA_VERSION" >> $GITHUB_OUTPUT
           echo "MULTICA_STDIO_MCP_PROXY_VERSION=$MULTICA_STDIO_MCP_PROXY_VERSION" >> $GITHUB_OUTPUT
           echo "CLAUDE_CODE_VERSION=$CLAUDE_CODE_VERSION" >> $GITHUB_OUTPUT
+          echo "SRT_VERSION=$SRT_VERSION" >> $GITHUB_OUTPUT
 
       - name: Download private release binaries (cc-proxy, multica-stdio-mcp-proxy)
         env:
@@ -93,6 +95,7 @@ jobs:
           build-args: |
             MULTICA_VERSION=${{ steps.versions.outputs.MULTICA_VERSION }}
             CLAUDE_CODE_VERSION=${{ steps.versions.outputs.CLAUDE_CODE_VERSION }}
+            SRT_VERSION=${{ steps.versions.outputs.SRT_VERSION }}
             TARGETARCH=amd64
 
       - name: Build arm64
@@ -108,6 +111,7 @@ jobs:
           build-args: |
             MULTICA_VERSION=${{ steps.versions.outputs.MULTICA_VERSION }}
             CLAUDE_CODE_VERSION=${{ steps.versions.outputs.CLAUDE_CODE_VERSION }}
+            SRT_VERSION=${{ steps.versions.outputs.SRT_VERSION }}
             TARGETARCH=arm64
 
   release:
