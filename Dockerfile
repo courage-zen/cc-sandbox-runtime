@@ -31,10 +31,16 @@ FROM node:22-bookworm-slim
 ARG TARGETARCH
 # bubblewrap/socat/ripgrep: Claude Code sandbox runtime dependencies
 # (bwrap = filesystem+network isolation, socat = network relay, rg = /sandbox dependency)
+# bwrap is pinned to 0.8.0-2+deb12u1 and must NOT float to the bookworm-security
+# 0.12.0 backport (CVE-2026-87766, DLA-4998-1): that build is compiled with
+# -Dassume_kernel=5.10.0, which compiles out the pre-openat2 fallback, so on
+# kernels without openat2 (the cluster runs 4.19.90 arm64) every sandbox launch
+# dies with "bwrap: Can't open source ...: Function not implemented" — including
+# Claude Code's own sandbox and srt. srt declares >=0.5.0 as fully supported.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         git ca-certificates curl sudo openssh-client \
-        bubblewrap socat ripgrep && \
+        bubblewrap=0.8.0-2+deb12u1 socat ripgrep && \
     rm -rf /var/lib/apt/lists/* && \
     useradd -m -s /bin/bash agent
 COPY binaries/${TARGETARCH}/cc-proxy /usr/local/bin/cc-proxy
