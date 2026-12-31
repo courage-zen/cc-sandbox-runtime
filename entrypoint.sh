@@ -37,6 +37,12 @@ fi
 RUNTIME_NAME="${MULTICA_AGENT_RUNTIME_NAME:-Docker}"
 DEVICE_NAME="${MULTICA_DAEMON_DEVICE_NAME:-Docker}"
 
+# Route the daemon's Claude launches through the in-image guard wrapper
+# (root-owned, agent-unwritable) so per-agent custom_args cannot inject
+# --settings/--add-dir/... into claude's argv. An explicit MULTICA_CLAUDE_PATH
+# from the deployment still wins.
+export MULTICA_CLAUDE_PATH="${MULTICA_CLAUDE_PATH:-/opt/claude-guard/claude-guard}"
+
 cc-proxy start -c /home/agent/.cc-proxy &
 
 for i in $(seq 1 10); do

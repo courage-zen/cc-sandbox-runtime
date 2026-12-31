@@ -53,6 +53,15 @@ COPY --from=claude-install /usr/local/lib/node_modules/@anthropic-ai/sandbox-run
 RUN ln -sf /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe /usr/local/bin/claude && \
     ln -sf /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe /usr/local/bin/claude-code && \
     ln -sf /usr/local/lib/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js /usr/local/bin/srt
+# claude-guard: MULTICA_CLAUDE_PATH wrapper (custom_args argv filter, see
+# guard/claude-guard). Installed root-owned 0755 in a root-owned dir so the
+# agent user (uid 1001) cannot modify it; entrypoint.sh points the daemon at
+# it via MULTICA_CLAUDE_PATH.
+COPY guard/claude-guard /opt/claude-guard/claude-guard
+RUN mkdir -p /opt/claude-guard && \
+    chmod 0755 /opt/claude-guard /opt/claude-guard/claude-guard && \
+    test "$(stat -c %u /opt/claude-guard/claude-guard)" = "0" && \
+    test "$(stat -c %a /opt/claude-guard/claude-guard)" = "755"
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && \
     mkdir -p /home/agent/wiki /home/agent/.claude/skills && \

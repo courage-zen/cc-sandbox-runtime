@@ -9,6 +9,8 @@ on:
       - 'entrypoint.sh'
       - 'versions.yaml'
       - 'build.sh'
+      - 'guard/**'
+      - 'tests/**'
       - '.github/workflows/build.yml'
     tags:
       - 'v*'
@@ -18,6 +20,8 @@ on:
       - 'entrypoint.sh'
       - 'versions.yaml'
       - 'build.sh'
+      - 'guard/**'
+      - 'tests/**'
       - '.github/workflows/build.yml'
 
 jobs:
@@ -81,6 +85,18 @@ jobs:
           gh release download "v${MULTICA_STDIO_MCP_PROXY_VERSION}" -R courage-zen/multica-stdio-mcp-proxy \
             -p "multica-stdio-mcp-proxy-linux-arm64" -O "binaries/arm64/multica-stdio-mcp-proxy" --clobber
           chmod +x binaries/amd64/* binaries/arm64/*
+
+      - name: Test claude-guard (in-image)
+        run: |
+          set -e
+          IMAGE="cc-sandbox-runtime:${{ steps.versions.outputs.PROJECT_VERSION }}-amd64"
+          docker build -f ./Dockerfile --platform linux/amd64 \
+            --build-arg MULTICA_VERSION=${{ steps.versions.outputs.MULTICA_VERSION }} \
+            --build-arg CLAUDE_CODE_VERSION=${{ steps.versions.outputs.CLAUDE_CODE_VERSION }} \
+            --build-arg SRT_VERSION=${{ steps.versions.outputs.SRT_VERSION }} \
+            --build-arg TARGETARCH=amd64 \
+            -t "$IMAGE" .
+          docker run --rm --user 1001 --entrypoint bash "$IMAGE" tests/claude-guard.test.sh
 
       - name: Build amd64
         uses: docker/build-push-action@v7

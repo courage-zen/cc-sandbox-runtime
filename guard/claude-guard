@@ -1,0 +1,263 @@
+#!/bin/bash
+# claude-guard: MULTICA_CLAUDE_PATH wrapper for multica Claude tasks.
+# The daemon appends per-agent custom_args to Claude Code's argv, and flags
+# like --settings ({apiKeyHelper: ...} runs a shell as the daemon user outside
+# the CC sandbox), --add-dir / and --plugin-dir turn that into arbitrary host
+# code execution / cross-tenant file access. This wrapper keeps the daemon's
+# own protocol flags, drops dangerous flags from custom_args, and refuses
+# daemon-owned flags unless their value passes validation.
+#
+# Policy (in-image copy, owned by root, mode 0755 — the agent user cannot
+# modify it):
+#   - known daemon protocol flags pass (--version probes included);
+#   - daemon-owned value flags pass only validated values (--settings,
+#     --mcp-config, --resume, --permission-mode, --disallowedTools,
+#     --output/--input-format);
+#   - known dangerous flags are stripped and logged;
+#   - everything else is default-DENY: unknown flags are stripped and logged,
+#     so a new Claude CLI flag only becomes usable after it is added here.
+# Both "--flag value" and "--flag=value" forms are parsed. Stripped flags do
+# not abort the task; they are logged to stderr (pod logs) and $LOG.
+set -u
+
+REAL_CLAUDE=/usr/local/bin/claude
+NODE=/usr/local/bin/node
+LOG=/home/agent/.claude-guard.log
+
+# Agents can set custom_env; drop variables that make node/bash children load
+# attacker code (NODE_OPTIONS=--import=..., LD_PRELOAD, BASH_ENV, ...).
+unset NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT BASH_ENV ENV SHELLOPTS BASHOPTS 2>/dev/null || true
+
+# Log to stderr (captured by the multica daemon into pod logs, where the
+# agent user cannot rewrite history) and, best-effort, to LOG. LOG lives in
+# the agent's writable HOME: treat it as a debugging aid, not evidence.
+log() {
+  printf '%s claude-guard %s\n' "$(date -Is)" "$*" >&2
+  printf '%s claude-guard %s\n' "$(date -Is)" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+# The daemon-owned --settings file is written only for disabled runtime skills
+# and lives under the workspaces root. Accept it only if its shape is exactly
+# {skillOverrides: {..:"off"}, permissions: {deny: ["Skill(...)"]}}.
+valid_daemon_settings() {
+  local val="$1" real
+  [[ "$val" == /* ]] || return 1
+  [[ -f "$val" && ! -L "$val" ]] || return 1
+  real="$("$NODE" -e 'try{process.stdout.write(require("fs").realpathSync(process.argv[1]))}catch(e){process.exit(1)}' "$val" 2>/dev/null)" || return 1
+  [[ "$real" == /home/agent/multica_workspaces/* ]] || return 1
+  [[ "${real##*/}" == "claude-runtime-skill-settings.json" ]] || return 1
+  "$NODE" -e '
+const fs = require("fs");
+try {
+  const j = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  if (!j || typeof j !== "object" || Array.isArray(j)) process.exit(1);
+  for (const k of Object.keys(j)) if (k !== "skillOverrides" && k !== "permissions") process.exit(1);
+  if ("skillOverrides" in j) {
+    const o = j.skillOverrides;
+    if (!o || typeof o !== "object" || Array.isArray(o)) process.exit(1);
+    for (const v of Object.values(o)) if (v !== "off") process.exit(1);
+  }
+  if ("permissions" in j) {
+    const p = j.permissions;
+    if (!p || typeof p !== "object" || Array.isArray(p)) process.exit(1);
+    for (const k of Object.keys(p)) if (k !== "deny") process.exit(1);
+    if (!Array.isArray(p.deny)) process.exit(1);
+    for (const r of p.deny) if (typeof r !== "string" || !/^Skill\([^)]*\)$/.test(r)) process.exit(1);
+  }
+} catch (e) { process.exit(1); }
+' "$real" 2>/dev/null
+}
+
+# The daemon writes agent.mcp_config to a 0600 temp file under /tmp/multica-mcp-*.
+valid_daemon_mcp() {
+  local val="$1" real dir
+  [[ "$val" == /* ]] || return 1
+  [[ -f "$val" && ! -L "$val" ]] || return 1
+  real="$("$NODE" -e 'try{process.stdout.write(require("fs").realpathSync(process.argv[1]))}catch(e){process.exit(1)}' "$val" 2>/dev/null)" || return 1
+  dir="${real%/*}"
+  [[ "$dir" == /tmp/multica-mcp-* ]] || return 1
+  [[ "${real##*/}" == "mcp-config.json" ]] || return 1
+  "$NODE" -e '
+const s = require("fs").statSync(process.argv[1]);
+if (typeof s.uid === "number" && s.uid !== 1001) process.exit(1);
+if ((s.mode & 0o777) !== 0o600) process.exit(1);
+' "$real" 2>/dev/null
+}
+
+# Daemon --resume must point at a session file in the CURRENT task's project
+# directory (~/.claude/projects/<encoded-cwd>/<uuid>.jsonl), so custom_args
+# cannot resume another tenant's session.
+valid_resume_id() {
+  local id="$1" p d
+  [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || return 1
+  for p in "$PWD" "$(pwd -P 2>/dev/null)"; do
+    [[ -n "$p" ]] || continue
+    d="/home/agent/.claude/projects/$(printf '%s' "$p" | sed 's|/|-|g')"
+    [[ -f "$d/$id.jsonl" ]] && return 0
+  done
+  return 1
+}
+
+BLOCK_STANDALONE=" --dangerously-skip-permissions --allow-dangerously-skip-permissions --continue -c --fork-session --chrome --ide --desktop --worktree --tmux -r --print-check "
+BLOCK_VALUE=" --plugin-dir --plugin-url --system-prompt --append-system-prompt --system-prompt-file --append-system-prompt-file --allowedTools --allowed-tools --disallowedTools --disallowed-tools --tools --agent --agents --session-id --setting-sources --settings-file --debug-file --environment --permission-mode --output-format --input-format --resume --settings --mcp-config "
+BLOCK_VARIADIC=" --add-dir --file --betas --allowedTools --allowed-tools --disallowedTools --disallowed-tools --tools --mcp-config "
+BLOCK_OPTIONAL=" --from-pr --teleport --cloud --remote-control --background --bg --prompt-suggestions "
+PASS_VALUE=" --model --effort --max-turns --fallback-model --name --autocompact --max-budget-usd --json-schema --version "
+PASS_STANDALONE=" -p --print --verbose --include-partial-messages --strict-mcp-config --include-hook-events --replay-user-messages "
+
+strip=0
+out=()
+argv=("$@")
+n=${#argv[@]}
+i=0
+while (( i < n )); do
+  a="${argv[$i]}"
+  # Flag name = token up to '=' or first space (single-token "--flag value" forms).
+  flag="${a%%[ =]*}"
+  if [[ "$a" != -* ]]; then
+    # Bare positional tokens are dropped: no subcommand/prompt injection and no
+    # stray value for a stripped flag.
+    log "stripped positional: $a"
+    i=$((i+1))
+    continue
+  fi
+
+  # Protected daemon-owned flags: pass only validated forms.
+  case "$flag" in
+    --settings|--settings=*)
+      if [[ "$a" == --*=* ]]; then
+        val="${a#*=}"
+        if valid_daemon_settings "$val"; then out+=("$a"); else log "stripped settings: $a"; fi
+        i=$((i+1)); continue
+      fi
+      val=""
+      if (( i+1 < n )) && [[ "${argv[$((i+1))]}" != -* ]]; then val="${argv[$((i+1))]}"; fi
+      if [[ -n "$val" ]] && valid_daemon_settings "$val"; then
+        out+=("$a" "$val"); i=$((i+2)); continue
+      fi
+      log "stripped settings: $a $val"
+      i=$((i+1)); if [[ -n "$val" ]]; then i=$((i+1)); fi
+      continue
+      ;;
+    --mcp-config|--mcp-config=*)
+      if [[ "$a" == --*=* ]]; then
+        val="${a#*=}"
+        if valid_daemon_mcp "$val"; then out+=("$a"); else log "stripped mcp-config: $a"; fi
+        i=$((i+1)); continue
+      fi
+      val=""
+      if (( i+1 < n )) && [[ "${argv[$((i+1))]}" != -* ]]; then val="${argv[$((i+1))]}"; fi
+      if [[ -n "$val" ]] && valid_daemon_mcp "$val"; then
+        out+=("$a" "$val"); i=$((i+2)); continue
+      fi
+      log "stripped mcp-config: $a $val"
+      i=$((i+1)); if [[ -n "$val" ]]; then i=$((i+1)); fi
+      continue
+      ;;
+    --resume|--resume=*)
+      if [[ "$a" == --*=* ]]; then
+        val="${a#*=}"
+        if valid_resume_id "$val"; then out+=("$a"); else log "stripped resume: $a"; fi
+        i=$((i+1)); continue
+      fi
+      val=""
+      if (( i+1 < n )) && [[ "${argv[$((i+1))]}" != -* ]]; then val="${argv[$((i+1))]}"; fi
+      if [[ -n "$val" ]] && valid_resume_id "$val"; then
+        out+=("$a" "$val"); i=$((i+2)); continue
+      fi
+      log "stripped resume: $a $val"
+      i=$((i+1)); if [[ -n "$val" ]]; then i=$((i+1)); fi
+      continue
+      ;;
+    --permission-mode|--permission-mode=*)
+      val=""
+      if [[ "$a" == --*=* ]]; then val="${a#*=}"; elif (( i+1 < n )); then val="${argv[$((i+1))]}"; fi
+      if [[ "$val" == "bypassPermissions" ]]; then
+        if [[ "$a" == --*=* ]]; then out+=("$a"); i=$((i+1)); else out+=("$a" "$val"); i=$((i+2)); fi
+        continue
+      fi
+      log "stripped permission-mode: $a $val"
+      i=$((i+1)); if [[ "$a" != --*=* && -n "$val" ]]; then i=$((i+1)); fi
+      continue
+      ;;
+    --disallowedTools|--disallowed-tools|--disallowedTools=*|--disallowed-tools=*)
+      if [[ "$a" == --*=* ]]; then
+        val="${a#*=}"
+        if [[ "$val" == "AskUserQuestion" ]]; then out+=("$a"); else log "stripped disallowedTools: $a"; fi
+        i=$((i+1)); continue
+      fi
+      # Consume variadic tokens; pass only the daemon's exact AskUserQuestion set.
+      vals=()
+      j=$((i+1))
+      while (( j < n )) && [[ "${argv[$j]}" != -* ]]; do vals+=("${argv[$j]}"); j=$((j+1)); done
+      if (( ${#vals[@]} == 1 )) && [[ "${vals[0]}" == "AskUserQuestion" ]]; then
+        out+=("$a" "${vals[0]}")
+      else
+        log "stripped disallowedTools: $a ${vals[*]:-}"
+      fi
+      i=$j
+      continue
+      ;;
+    --output-format|--output-format=*|--input-format|--input-format=*)
+      val=""
+      if [[ "$a" == --*=* ]]; then val="${a#*=}"; elif (( i+1 < n )); then val="${argv[$((i+1))]}"; fi
+      if [[ "$val" == "stream-json" ]]; then
+        if [[ "$a" == --*=* ]]; then out+=("$a"); i=$((i+1)); else out+=("$a" "$val"); i=$((i+2)); fi
+        continue
+      fi
+      log "stripped format flag: $a $val"
+      i=$((i+1)); if [[ "$a" != --*=* && -n "$val" ]]; then i=$((i+1)); fi
+      continue
+      ;;
+    -p|--print|--verbose|--include-partial-messages|--strict-mcp-config|--include-hook-events|--replay-user-messages|--version)
+      out+=("$a"); i=$((i+1)); continue
+      ;;
+  esac
+
+  # Blocklisted flags.
+  if [[ "$BLOCK_STANDALONE" == *" $flag "* ]]; then
+    log "stripped blocked flag: $a"; i=$((i+1)); continue
+  fi
+  if [[ "$BLOCK_VARIADIC" == *" $flag "* ]]; then
+    log "stripped blocked flag: $a"; i=$((i+1))
+    if [[ "$a" != --*=* ]]; then
+      while (( i < n )) && [[ "${argv[$i]}" != -* ]]; do log "stripped blocked value: ${argv[$i]}"; i=$((i+1)); done
+    fi
+    continue
+  fi
+  if [[ "$BLOCK_VALUE" == *" $flag "* ]]; then
+    log "stripped blocked flag: $a"; i=$((i+1))
+    if [[ "$a" != --*=* && $i -lt n && "${argv[$i]}" != -* ]]; then log "stripped blocked value: ${argv[$i]}"; i=$((i+1)); fi
+    continue
+  fi
+  if [[ "$BLOCK_OPTIONAL" == *" $flag "* ]]; then
+    log "stripped blocked flag: $a"; i=$((i+1))
+    if [[ "$a" != --*=* && $i -lt n && "${argv[$i]}" != -* ]]; then log "stripped blocked value: ${argv[$i]}"; i=$((i+1)); fi
+    continue
+  fi
+
+  # Harmless known value flags: keep the flag and its value token.
+  if [[ "$PASS_VALUE" == *" $flag "* ]]; then
+    if [[ "$a" == --*=* ]]; then
+      out+=("$a"); i=$((i+1))
+    elif (( i+1 < n )); then
+      out+=("$a" "${argv[$((i+1))]}"); i=$((i+2))
+    else
+      out+=("$a"); i=$((i+1))
+    fi
+    continue
+  fi
+
+  # Default-deny: any flag not explicitly recognized above is stripped. A new
+  # Claude CLI flag only takes effect after being added to the pass lists, so
+  # CLI upgrades surface as visible failures instead of silent exposure.
+  log "stripped unknown flag: $a"
+  i=$((i+1))
+  if [[ "$a" != --*=* && $i -lt n && "${argv[$i]}" != -* ]]; then
+    log "stripped unknown flag value: ${argv[$i]}"
+    i=$((i+1))
+  fi
+done
+
+log "exec args: ${out[*]:-}"
+exec "$REAL_CLAUDE" ${out[@]+"${out[@]}"}
