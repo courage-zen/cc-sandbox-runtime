@@ -23,17 +23,43 @@ set -u
 REAL_CLAUDE=/usr/local/bin/claude
 NODE=/usr/local/bin/node
 LOG=/home/agent/.claude-guard.log
+# pid 1's stdout is the container log pipe (kubelet-owned history; the agent
+# user cannot rewrite it, unlike LOG below). Same-uid write verified on the
+# cluster; if pid 1 is not ours (tests, odd runtimes) the write fails and the
+# || true keeps the guard silent. NOT env-overridable: custom_env must not be
+# able to point this at /dev/null.
+PODLOG=/proc/1/fd/1
 
 # Agents can set custom_env; drop variables that make node/bash children load
-# attacker code (NODE_OPTIONS=--import=..., LD_PRELOAD, BASH_ENV, ...).
-unset NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT BASH_ENV ENV SHELLOPTS BASHOPTS 2>/dev/null || true
+# attacker code (NODE_OPTIONS=--import=..., LD_PRELOAD, BASH_ENV, ...) and
+# variables that redirect Claude Code's own discovery of config, plugins,
+# shell and settings (CLAUDE_CONFIG_DIR, CLAUDE_CODE_MANAGED_SETTINGS_PATH,
+# ...). Every name here is env-read by claude 2.1.302, and none is set by the
+# image, entrypoint.sh, or the multica daemon — unsetting pins CC to the
+# deployed defaults: /etc/claude-code/managed-settings.json (the mounted F5
+# ConfigMap, not an attacker file), ~/.claude, the image bash. ANTHROPIC_*
+# (cc-proxy routing) and CLAUDE_CODE_TMPDIR (daemon-owned) are deliberately
+# NOT touched.
+unset NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH LD_DEBUG \
+      BASH_ENV ENV SHELLOPTS BASHOPTS ZDOTDIR \
+      CLAUDE_CONFIG_DIR XDG_CONFIG_HOME CLAUDE_ENV_FILE \
+      CLAUDE_CODE_MANAGED_SETTINGS_PATH CLAUDE_CODE_REMOTE_SETTINGS_PATH \
+      CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD \
+      CLAUDE_CODE_PLUGIN_DIRS CLAUDE_CODE_PLUGIN_SEED_DIR \
+      CLAUDE_CODE_DESKTOP_SKILLS_PLUGIN_DIR \
+      CLAUDE_CODE_REMOTE_MCP_CONFIG CLAUDE_CODE_MCP_SERVE_SETTINGS \
+      CLAUDE_CODE_SHELL CLAUDE_CODE_SHELL_PREFIX \
+      CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT CLAUDE_CODE_GIT_BASH_PATH \
+      CLAUDE_CODE_POLICY_HELPER_PS1_PATH \
+      2>/dev/null || true
 
-# Log to stderr (captured by the multica daemon into pod logs, where the
-# agent user cannot rewrite history) and, best-effort, to LOG. LOG lives in
-# the agent's writable HOME: treat it as a debugging aid, not evidence.
+# Log to stderr (the daemon keeps a bounded stderr tail per task for failure
+# diagnostics), LOG (agent-writable: debugging aid only, never evidence), and
+# the container log via PODLOG (the tamper-resistant copy).
 log() {
   printf '%s claude-guard %s\n' "$(date -Is)" "$*" >&2
   printf '%s claude-guard %s\n' "$(date -Is)" "$*" >>"$LOG" 2>/dev/null || true
+  printf '%s claude-guard %s\n' "$(date -Is)" "$*" >>"$PODLOG" 2>/dev/null || true
 }
 
 # The daemon-owned --settings file is written only for disabled runtime skills
@@ -69,6 +95,8 @@ try {
 }
 
 # The daemon writes agent.mcp_config to a 0600 temp file under /tmp/multica-mcp-*.
+# The dir name must be Go's MkdirTemp output shape: "multica-mcp-" + pure digits;
+# the file is only readable by its 0600 mode, and it must be this task's own.
 valid_daemon_mcp() {
   local val="$1" real dir
   [[ "$val" == /* ]] || return 1
@@ -76,6 +104,7 @@ valid_daemon_mcp() {
   real="$("$NODE" -e 'try{process.stdout.write(require("fs").realpathSync(process.argv[1]))}catch(e){process.exit(1)}' "$val" 2>/dev/null)" || return 1
   dir="${real%/*}"
   [[ "$dir" == /tmp/multica-mcp-* ]] || return 1
+  [[ "${dir##*/multica-mcp-}" =~ ^[0-9]+$ ]] || return 1
   [[ "${real##*/}" == "mcp-config.json" ]] || return 1
   "$NODE" -e '
 const s = require("fs").statSync(process.argv[1]);
@@ -110,6 +139,20 @@ out=()
 argv=("$@")
 n=${#argv[@]}
 i=0
+# seen_settings_idx/seen_mcp_idx (index into out, -1 = none yet) implement
+# last-wins for --settings/--mcp-config. The daemon appends its own validated
+# value AFTER custom_args, so with duplicate flags the daemon's copy is the
+# last one and must be the one that survives; an earlier accepted pair is
+# removed in place (splice, not truncate: unrelated flags in between survive).
+seen_settings_idx=-1
+seen_settings_len=0
+seen_mcp_idx=-1
+seen_mcp_len=0
+drop_out_range() {
+  # drop_out_range <start> <len> — remove [start, start+len) from out in place.
+  local start="$1" len="$2"
+  out=("${out[@]:0:start}" "${out[@]:start+len}")
+}
 while (( i < n )); do
   a="${argv[$i]}"
   # Flag name = token up to '=' or first space (single-token "--flag value" forms).
@@ -127,13 +170,19 @@ while (( i < n )); do
     --settings|--settings=*)
       if [[ "$a" == --*=* ]]; then
         val="${a#*=}"
-        if valid_daemon_settings "$val"; then out+=("$a"); else log "stripped settings: $a"; fi
+        if valid_daemon_settings "$val"; then
+          if (( seen_settings_idx >= 0 )); then log "dropped earlier --settings at out[$seen_settings_idx]"; drop_out_range "$seen_settings_idx" "$seen_settings_len"; fi
+          seen_settings_idx=${#out[@]}; seen_settings_len=1; out+=("$a")
+        else
+          log "stripped settings: $a"
+        fi
         i=$((i+1)); continue
       fi
       val=""
       if (( i+1 < n )) && [[ "${argv[$((i+1))]}" != -* ]]; then val="${argv[$((i+1))]}"; fi
       if [[ -n "$val" ]] && valid_daemon_settings "$val"; then
-        out+=("$a" "$val"); i=$((i+2)); continue
+        if (( seen_settings_idx >= 0 )); then log "dropped earlier --settings at out[$seen_settings_idx]"; drop_out_range "$seen_settings_idx" "$seen_settings_len"; fi
+        seen_settings_idx=${#out[@]}; seen_settings_len=2; out+=("$a" "$val"); i=$((i+2)); continue
       fi
       log "stripped settings: $a $val"
       i=$((i+1)); if [[ -n "$val" ]]; then i=$((i+1)); fi
@@ -142,13 +191,19 @@ while (( i < n )); do
     --mcp-config|--mcp-config=*)
       if [[ "$a" == --*=* ]]; then
         val="${a#*=}"
-        if valid_daemon_mcp "$val"; then out+=("$a"); else log "stripped mcp-config: $a"; fi
+        if valid_daemon_mcp "$val"; then
+          if (( seen_mcp_idx >= 0 )); then log "dropped earlier --mcp-config at out[$seen_mcp_idx]"; drop_out_range "$seen_mcp_idx" "$seen_mcp_len"; fi
+          seen_mcp_idx=${#out[@]}; seen_mcp_len=1; out+=("$a")
+        else
+          log "stripped mcp-config: $a"
+        fi
         i=$((i+1)); continue
       fi
       val=""
       if (( i+1 < n )) && [[ "${argv[$((i+1))]}" != -* ]]; then val="${argv[$((i+1))]}"; fi
       if [[ -n "$val" ]] && valid_daemon_mcp "$val"; then
-        out+=("$a" "$val"); i=$((i+2)); continue
+        if (( seen_mcp_idx >= 0 )); then log "dropped earlier --mcp-config at out[$seen_mcp_idx]"; drop_out_range "$seen_mcp_idx" "$seen_mcp_len"; fi
+        seen_mcp_idx=${#out[@]}; seen_mcp_len=2; out+=("$a" "$val"); i=$((i+2)); continue
       fi
       log "stripped mcp-config: $a $val"
       i=$((i+1)); if [[ -n "$val" ]]; then i=$((i+1)); fi

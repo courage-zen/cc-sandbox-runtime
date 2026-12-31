@@ -1,0 +1,117 @@
+{
+  "cleanupPeriodDays": 14,
+  "permissions": {
+    "allow": [
+      "Bash(git push:*)",
+      "Bash(git fetch:*)",
+      "Bash(git pull:*)",
+      "Bash(git clone:*)"
+    ],
+    "deny": [
+      "Read(//home/agent/.claude/projects/**)",
+      "Read(//home/agent/.claude/sessions/**)",
+      "Read(//home/agent/.claude/session-env/**)",
+      "Read(//home/agent/.claude/telemetry/**)",
+      "Read(//home/agent/.claude/state/**)",
+      "Read(//home/agent/.claude/backups/**)",
+      "Read(//home/agent/.cc-proxy/**)",
+      "Read(//home/agent/.git-credentials)",
+      "Read(//home/agent/.claude.json)",
+      "Read(//home/agent/.multica/**)",
+      "Read(//home/agent/.config/**)",
+      "Read(//var/run/secrets/**)",
+      "Read(//etc/multica/**)",
+      "Read(//etc/multica-stdio-mcp-proxy/**)",
+      "Edit(//home/agent/.claude/**)",
+      "Write(//home/agent/.claude/**)",
+      "Edit(//home/agent/.multica/**)",
+      "Write(//home/agent/.multica/**)",
+      "Edit(//home/agent/.config/**)",
+      "Write(//home/agent/.config/**)",
+      "Edit(//home/agent/.cc-proxy/**)",
+      "Write(//home/agent/.cc-proxy/**)",
+      "Edit(//home/agent/.git-credentials)",
+      "Write(//home/agent/.git-credentials)",
+      "Edit(//home/agent/.claude.json)",
+      "Write(//home/agent/.claude.json)"
+    ],
+    "additionalDirectories": [
+      "/home/agent/wiki"
+    ],
+    "blockReadsOutsideWorkingDirectories": true
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "excludedCommands": [],
+    "network": {
+      "allowManagedDomainsOnly": true,
+      "allowedDomains": [
+        "gitlab.example.internal",
+        "gitlab.example.internal:8443",
+        "127.0.0.1:15721",
+        "multica-backend:8080"
+      ],
+      "allowAllUnixSockets": false,
+      "allowLocalBinding": false
+    },
+    "filesystem": {
+      "denyRead": [
+        "/home/agent/.claude/projects",
+        "/home/agent/.claude/sessions",
+        "/home/agent/.claude/session-env",
+        "/home/agent/.claude/telemetry",
+        "/home/agent/.claude/state",
+        "/home/agent/.claude/backups",
+        "/home/agent/.cc-proxy",
+        "/home/agent/.git-credentials",
+        "/home/agent/.claude.json",
+        "/home/agent/.multica",
+        "/home/agent/.config",
+        "/var/run/secrets",
+        "/etc/multica",
+        "/etc/multica-stdio-mcp-proxy"
+      ]
+    },
+    "credentials": {
+      "files": [
+        {
+          "path": "/home/agent/.cc-proxy/config.yaml",
+          "mode": "deny"
+        },
+        {
+          "path": "/home/agent/.git-credentials",
+          "mode": "deny"
+        },
+        {
+          "path": "/home/agent/.claude.json",
+          "mode": "deny"
+        },
+        {
+          "path": "/home/agent/.multica/config.json",
+          "mode": "deny"
+        },
+        {
+          "path": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+          "mode": "deny"
+        },
+        {
+          "path": "/etc/multica/config.json",
+          "mode": "deny"
+        },
+        {
+          "path": "/etc/multica-stdio-mcp-proxy/config.yaml",
+          "mode": "deny"
+        }
+      ],
+      "envVars": [
+        {
+          "name": "GIT_TOKEN",
+          "mode": "deny"
+        }
+      ]
+    }
+  }
+}

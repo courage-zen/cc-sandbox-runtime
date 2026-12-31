@@ -58,6 +58,16 @@ The image ships the Claude Code native sandbox runtime dependencies
 `~/.claude/settings.json` (the `sandbox` block: `enabled`,
 `failIfUnavailable`, `network.allowedDomains`, `credentials` deny rules).
 
+For managed-settings (deployment-owned settings that agents cannot override
+— permissions deny rules, sandbox enforcement, credential denial), mount a
+ConfigMap at `/etc/claude-code` with key `managed-settings.json`; Claude
+Code reads that path by default. See `config/managed-settings.example.json`
+for the hardened baseline: cross-tenant session reads denied
+(`Read(//home/agent/.claude/projects/**)`), git excludedCommands emptied,
+`/var/run/secrets` + `/etc/multica` denied, credential files/env denied.
+The guard's env sanitization keeps agents from redirecting this file via
+`CLAUDE_CODE_MANAGED_SETTINGS_PATH`.
+
 ## claude-guard (custom_args argv filter)
 
 The multica daemon assembles each Claude task's argv from the agent's
@@ -69,20 +79,29 @@ The multica daemon assembles each Claude task's argv from the agent's
   values (`--settings` shape-checked to the daemon's runtime-skill file,
   `--mcp-config` to the daemon's 0600 `/tmp` file, `--resume` bounded to the
   current task's session dir, `--permission-mode`/`--disallowedTools`/
-  `--output-format` exact values).
+  `--output-format` exact values). Duplicate `--settings`/`--mcp-config` are
+  last-wins so the daemon's copy (appended after custom_args) is the one that
+  survives.
 - Dangerous flags (`--add-dir`, `--plugin-dir`, `--system-prompt*`,
   `--dangerously-skip-permissions`, ...) are stripped and logged.
 - Unknown flags are **default-deny**: a flag introduced by a future Claude
   Code upgrade only takes effect after being added to the guard's pass lists.
   When bumping `claude_code.version`, re-check the guard against the CLI's
   new flags.
-- Dangerous env vars (`NODE_OPTIONS`, `LD_PRELOAD`, `BASH_ENV`, ...) are
-  unset before exec.
+- Dangerous env vars are unset before exec: loader/interpreter hijack vars
+  (`NODE_OPTIONS`, `LD_PRELOAD`, `BASH_ENV`, ...) and the Claude Code
+  discovery vars (`CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME`,
+  `CLAUDE_CODE_MANAGED_SETTINGS_PATH`, `CLAUDE_CODE_PLUGIN_DIRS`,
+  `CLAUDE_CODE_SHELL_PREFIX`, ...) that custom_env could use to redirect CC
+  to attacker-controlled config/plugins/shells. `ANTHROPIC_*` routing vars
+  are kept.
 
-Strip events log to stderr (pod logs) and `/home/agent/.claude-guard.log`
-(best-effort local copy). Regression tests: `tests/claude-guard.test.sh`
-(runs on the host with `bash tests/claude-guard.test.sh`, and in CI inside
-the built image as uid 1001).
+Strip events log to stderr, `/home/agent/.claude-guard.log` (best-effort
+local copy the agent can rewrite), and `/proc/1/fd/1` — the container log
+pipe, which kubelet retains and the agent cannot rewrite. Regression tests:
+`tests/claude-guard.test.sh` (runs on the host with
+`bash tests/claude-guard.test.sh`, and in CI inside the built image as
+uid 1001).
 
 Deployments that mounted a previous ConfigMap-based guard at
 `/opt/claude-guard` should remove that volume: it shadows the in-image copy.

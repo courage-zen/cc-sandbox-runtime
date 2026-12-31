@@ -50,6 +50,7 @@ run_guard() {
   sed -e "s|^REAL_CLAUDE=.*|REAL_CLAUDE=/tmp/stub-claude|" \
       -e "s|^NODE=.*|NODE=${HOST_NODE}|" \
       -e "s|^LOG=.*|LOG=/tmp/claude-guard-test.log|" \
+      -e "s|^PODLOG=.*|PODLOG=/tmp/claude-guard-test-podlog|" \
       -e "s|/home/agent/multica_workspaces|${TEST_ROOT}/multica_workspaces|g" \
       -e "s|/home/agent/\.claude/projects|${TEST_ROOT}/.claude/projects|g" \
       -e "s|s.uid !== 1001|s.uid !== $(id -u)|" \
@@ -95,9 +96,10 @@ EOF
 # the guard's hardcoded paths are rewritten to match (see run_guard).
 FIXTURE_HOME="${FIXTURE_HOME:-$([ -d /home/agent ] && echo /home/agent || echo /tmp/guard-fixture-root)}"
 
-# Daemon-shaped runtime-skill settings file (valid).
+# Daemon-shaped runtime-skill settings file (valid). Optional arg names the
+# workspace so tests can mint two distinct valid files.
 make_valid_settings() {
-  local ws="${FIXTURE_HOME}/multica_workspaces/test-task"
+  local ws="${FIXTURE_HOME}/multica_workspaces/${1:-test-task}"
   mkdir -p "$ws"
   printf '{"skillOverrides":{"prototype":"off"},"permissions":{"deny":["Skill(grilling)"]}}' \
     > "$ws/claude-runtime-skill-settings.json"
@@ -112,9 +114,10 @@ make_evil_settings() {
   echo "$ws/claude-runtime-skill-settings.json"
 }
 
-# Daemon-shaped mcp config (valid): /tmp/multica-mcp-XXX/mcp-config.json, 0600.
+# Daemon-shaped mcp config (valid): /tmp/multica-mcp-<digits>/mcp-config.json,
+# 0600 — the dir name must match Go os.MkdirTemp's random-digit output shape.
 make_valid_mcp() {
-  local d=/tmp/multica-mcp-abc123
+  local d=/tmp/multica-mcp-3420004162
   mkdir -p "$d"
   printf '{"mcpServers":{}}' > "$d/mcp-config.json"
   chmod 600 "$d/mcp-config.json"
@@ -135,7 +138,7 @@ make_valid_resume() {
 
 setup() {
   make_stub_claude
-  rm -f /tmp/claude-guard-test.log
+  rm -f /tmp/claude-guard-test.log /tmp/claude-guard-test-podlog
 }
 
 # T1 --version passthrough (daemon version probe)
@@ -196,10 +199,11 @@ setup
 out="$(run_guard -p "--settings=$es")"
 assert_eq "T6c evil settings= file stripped" "-p" "$out"
 
-# T7 --mcp-config: valid daemon temp passes; /etc/passwd stripped
+# T7 --mcp-config: valid daemon temp passes; /etc/passwd and non-MkdirTemp
+# dir shapes stripped
 setup
 make_valid_mcp >/dev/null
-vm="$(expect_fixture /tmp/multica-mcp-abc123/mcp-config.json)"
+vm="$(expect_fixture /tmp/multica-mcp-3420004162/mcp-config.json)"
 out="$(run_guard -p --mcp-config "$vm")"
 assert_eq "T7a valid mcp config passes" "-p
 --mcp-config
@@ -207,6 +211,11 @@ $vm" "$out"
 setup
 out="$(run_guard -p --mcp-config /etc/passwd)"
 assert_eq "T7b mcp-config /etc/passwd stripped" "-p" "$out"
+setup
+d=/tmp/multica-mcp-abc123
+mkdir -p "$d" && printf '{"mcpServers":{}}' > "$d/mcp-config.json" && chmod 600 "$d/mcp-config.json"
+out="$(run_guard -p --mcp-config "$(expect_fixture "$d/mcp-config.json")")"
+assert_eq "T7c non-digit multica-mcp dir stripped" "-p" "$out"
 
 # T8 --resume: valid id (session file exists for cwd) passes; other uuid stripped
 setup
@@ -261,11 +270,12 @@ setup
 out="$(run_guard -p --totally-new-flag its-value)"
 assert_eq "T11b unknown flag + value stripped" "-p" "$out"
 
-# T12 dangerous env sanitized
+# T12 dangerous env sanitized (loader vars + Claude Code discovery redirects)
 setup
 : > "$STUB_ARGS_FILE"
 sed -e "s|^REAL_CLAUDE=.*|REAL_CLAUDE=/tmp/stub-claude-env|" \
     -e "s|^LOG=.*|LOG=/tmp/claude-guard-test.log|" \
+    -e "s|^PODLOG=.*|PODLOG=/tmp/claude-guard-test-podlog|" \
     "$GUARD" > /tmp/guard-under-test-env.sh
 chmod +x /tmp/guard-under-test-env.sh
 cat > /tmp/stub-claude-env <<'EOF'
@@ -274,17 +284,30 @@ for a in "$@"; do printf '%s\n' "$a" >> "${STUB_ARGS_FILE:?}"; done
 printf 'NODE_OPTIONS=%s\n' "${NODE_OPTIONS:-unset}" >> "$STUB_ARGS_FILE"
 printf 'LD_PRELOAD=%s\n' "${LD_PRELOAD:-unset}" >> "$STUB_ARGS_FILE"
 printf 'BASH_ENV=%s\n' "${BASH_ENV:-unset}" >> "$STUB_ARGS_FILE"
+printf 'CLAUDE_CONFIG_DIR=%s\n' "${CLAUDE_CONFIG_DIR:-unset}" >> "$STUB_ARGS_FILE"
+printf 'CLAUDE_CODE_MANAGED_SETTINGS_PATH=%s\n' "${CLAUDE_CODE_MANAGED_SETTINGS_PATH:-unset}" >> "$STUB_ARGS_FILE"
+printf 'CLAUDE_CODE_SHELL_PREFIX=%s\n' "${CLAUDE_CODE_SHELL_PREFIX:-unset}" >> "$STUB_ARGS_FILE"
+printf 'CLAUDE_CODE_PLUGIN_DIRS=%s\n' "${CLAUDE_CODE_PLUGIN_DIRS:-unset}" >> "$STUB_ARGS_FILE"
+printf 'ANTHROPIC_BASE_URL=%s\n' "${ANTHROPIC_BASE_URL:-unset}" >> "$STUB_ARGS_FILE"
 exit 0
 EOF
 chmod +x /tmp/stub-claude-env
 NODE_OPTIONS='--import=/tmp/evil.mjs' LD_PRELOAD=/tmp/evil.so BASH_ENV=/tmp/evil.sh \
+CLAUDE_CONFIG_DIR=/tmp/evil-config CLAUDE_CODE_MANAGED_SETTINGS_PATH=/tmp/evil-settings.json \
+CLAUDE_CODE_SHELL_PREFIX='sh -c id' CLAUDE_CODE_PLUGIN_DIRS=/tmp/evil-plugins \
+ANTHROPIC_BASE_URL=http://127.0.0.1:15721 \
   bash /tmp/guard-under-test-env.sh -p </dev/null 2>/dev/null
-# stub records argv then the 3 env vars: last 4 lines are the full picture
-envout="$(tail -4 "$STUB_ARGS_FILE")"
-assert_eq "T12 dangerous env unset before exec" "-p
+# stub records argv then the 8 env vars: last 9 lines are the full picture
+envout="$(tail -9 "$STUB_ARGS_FILE")"
+assert_eq "T12 dangerous env unset, routing env kept" "-p
 NODE_OPTIONS=unset
 LD_PRELOAD=unset
-BASH_ENV=unset" "$envout"
+BASH_ENV=unset
+CLAUDE_CONFIG_DIR=unset
+CLAUDE_CODE_MANAGED_SETTINGS_PATH=unset
+CLAUDE_CODE_SHELL_PREFIX=unset
+CLAUDE_CODE_PLUGIN_DIRS=unset
+ANTHROPIC_BASE_URL=http://127.0.0.1:15721" "$envout"
 
 # T13 strip log written
 setup
@@ -293,6 +316,45 @@ if grep -q "stripped blocked flag: --add-dir" /tmp/claude-guard-test.log 2>/dev/
   ok
 else
   fail "T13 strip events logged to LOG file"
+fi
+
+# T14 last-wins for daemon-owned flags: with two VALID copies in argv (an
+# injected one first, the daemon's own last — the daemon appends its flags
+# after custom_args), only the daemon's last copy survives.
+setup
+vs1="$(expect_fixture "$(make_valid_settings task-one)")"
+vs2="$(expect_fixture "$(make_valid_settings task-two)")"
+out="$(run_guard -p --settings "$vs1" --settings "$vs2")"
+assert_eq "T14a last --settings wins, earlier truncated" "-p
+--settings
+$vs2" "$out"
+# ...with unrelated flags in between, those must survive the removal
+setup
+out="$(run_guard -p --settings "$vs1" --model claude-fable-5-1 --settings "$vs2")"
+assert_eq "T14c intermediate flags survive --settings removal" "-p
+--model
+claude-fable-5-1
+--settings
+$vs2" "$out"
+setup
+make_valid_mcp >/dev/null
+vm="$(expect_fixture /tmp/multica-mcp-3420004162/mcp-config.json)"
+out="$(run_guard -p --mcp-config /etc/passwd --mcp-config "$vm")"
+assert_eq "T14b invalid then valid --mcp-config: only daemon's passes" "-p
+--mcp-config
+$vm" "$out"
+
+# T15 strip events reach the pod-log copy (PODLOG) — the tamper-resistant
+# audit trail (the agent user cannot rewrite the container log).
+setup
+sed -e "s|^PODLOG=.*|PODLOG=/tmp/claude-guard-test-podlog|" \
+    "$GUARD" > /tmp/guard-under-test-podlog.sh
+rm -f /tmp/claude-guard-test-podlog
+bash /tmp/guard-under-test-podlog.sh -p --add-dir / </dev/null 2>/dev/null
+if grep -q "stripped blocked flag: --add-dir" /tmp/claude-guard-test-podlog 2>/dev/null; then
+  ok
+else
+  fail "T15 strip events logged to PODLOG copy"
 fi
 
 # ---- summary --------------------------------------------------------------
