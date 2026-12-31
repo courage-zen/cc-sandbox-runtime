@@ -58,6 +58,35 @@ The image ships the Claude Code native sandbox runtime dependencies
 `~/.claude/settings.json` (the `sandbox` block: `enabled`,
 `failIfUnavailable`, `network.allowedDomains`, `credentials` deny rules).
 
+## claude-guard (custom_args argv filter)
+
+The multica daemon assembles each Claude task's argv from the agent's
+`custom_args` and execs whatever `MULTICA_CLAUDE_PATH` points at.
+`entrypoint.sh` exports `MULTICA_CLAUDE_PATH=/opt/claude-guard/claude-guard`
+(root-owned 0755, agent-unwritable) so every launch passes the guard:
+
+- Daemon protocol flags pass; daemon-owned value flags pass only validated
+  values (`--settings` shape-checked to the daemon's runtime-skill file,
+  `--mcp-config` to the daemon's 0600 `/tmp` file, `--resume` bounded to the
+  current task's session dir, `--permission-mode`/`--disallowedTools`/
+  `--output-format` exact values).
+- Dangerous flags (`--add-dir`, `--plugin-dir`, `--system-prompt*`,
+  `--dangerously-skip-permissions`, ...) are stripped and logged.
+- Unknown flags are **default-deny**: a flag introduced by a future Claude
+  Code upgrade only takes effect after being added to the guard's pass lists.
+  When bumping `claude_code.version`, re-check the guard against the CLI's
+  new flags.
+- Dangerous env vars (`NODE_OPTIONS`, `LD_PRELOAD`, `BASH_ENV`, ...) are
+  unset before exec.
+
+Strip events log to stderr (pod logs) and `/home/agent/.claude-guard.log`
+(best-effort local copy). Regression tests: `tests/claude-guard.test.sh`
+(runs on the host with `bash tests/claude-guard.test.sh`, and in CI inside
+the built image as uid 1001).
+
+Deployments that mounted a previous ConfigMap-based guard at
+`/opt/claude-guard` should remove that volume: it shadows the in-image copy.
+
 ## Configuration
 
 ### Private release dependencies

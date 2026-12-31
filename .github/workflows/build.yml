@@ -96,7 +96,11 @@ jobs:
             --build-arg SRT_VERSION=${{ steps.versions.outputs.SRT_VERSION }} \
             --build-arg TARGETARCH=amd64 \
             -t "$IMAGE" .
-          docker run --rm --user 1001 --entrypoint bash "$IMAGE" tests/claude-guard.test.sh
+          # tests/ is not COPYd into the image; mount it read-only. GUARD points
+          # the suite at the installed in-image guard.
+          docker run --rm --user 1001 --entrypoint bash \
+            -v "$PWD/tests:/tests:ro" -e GUARD=/opt/claude-guard/claude-guard \
+            "$IMAGE" /tests/claude-guard.test.sh
 
       - name: Build amd64
         uses: docker/build-push-action@v7

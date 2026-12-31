@@ -17,8 +17,15 @@ node:22-bookworm-slim → cc-sandbox-runtime
 ```
 
 镜像内：multica、multica-stdio-mcp-proxy、cc-proxy、claude-code、srt
-（`@anthropic-ai/sandbox-runtime`，独立 CLI，仅被显式调用时生效），以及
-bwrap/socat/ripgrep（Claude Code 原生沙箱运行时依赖）。非 root `agent` 用户（uid 1001）。
+（`@anthropic-ai/sandbox-runtime`，独立 CLI，仅被显式调用时生效）、
+claude-guard（`/opt/claude-guard/claude-guard`，root 属主 0755，argv 过滤
+wrapper，经 `MULTICA_CLAUDE_PATH` 生效），以及 bwrap/socat/ripgrep（Claude
+Code 原生沙箱运行时依赖）。非 root `agent` 用户（uid 1001）。
+
+升级 `claude_code.version` 时必须复核 `guard/claude-guard` 的放行表：未知
+flag 是默认拒绝的，CLI 新增的 daemon 协议参数不加上会被剥离（任务日志里
+可见 `stripped unknown flag`）。改 guard 的解析逻辑要跑
+`tests/claude-guard.test.sh`（host 直接 bash 跑；CI 在镜像内以 uid 1001 跑）。
 
 ## 版本管理
 
